@@ -1,0 +1,19 @@
+{
+  "name": "rogainery-prototype",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "start": "node server\\index.js",
+    "build": "vite build",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "three": "^0.180.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0"
+  }
+}
