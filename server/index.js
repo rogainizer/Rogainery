@@ -1,10 +1,12 @@
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { GameServer } from './game.js';
+import { readMapData } from '../src/saved-map.js';
 
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 const contentTypes = {
@@ -16,17 +18,106 @@ const contentTypes = {
   '.ico': 'image/x-icon'
 };
 
-export function createApp(game = new GameServer()) {
+export function createApp(game = new GameServer(), { mapDirectory = path.resolve('.rogainery', 'maps') } = {}) {
+  let mapWrites = Promise.resolve();
   const server = createServer(async (request, response) => {
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      response.writeHead(405, { Allow: 'GET, HEAD' }).end();
-      return;
-    }
     let pathname;
     try {
       pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
     } catch {
       response.writeHead(400).end('Invalid URL');
+      return;
+    }
+    if (pathname === '/api/maps') {
+      if (request.method === 'GET') {
+        try {
+          await mapWrites;
+          let files;
+          try {
+            files = await readdir(mapDirectory);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+            files = [];
+          }
+          const maps = await Promise.all(files.filter(file => /^[a-f0-9]{64}\.json$/.test(file))
+            .map(async file => JSON.parse(await readFile(path.join(mapDirectory, file), 'utf8'))));
+          response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify(maps));
+        } catch (error) {
+          console.error('Unable to list maps:', error);
+          response.writeHead(500).end('Unable to read server maps.');
+        }
+        return;
+      }
+      if (request.method !== 'POST') {
+        response.writeHead(405, { Allow: 'GET, POST' }).end();
+        return;
+      }
+      let origin;
+      try {
+        origin = new URL(request.headers.origin);
+      } catch {
+        response.writeHead(403).end('A same-origin request is required.');
+        return;
+      }
+      if (origin.protocol !== 'http:' || origin.host !== request.headers.host ||
+          !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '')) {
+        response.writeHead(403).end('A same-origin JSON request is required.');
+        return;
+      }
+      try {
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of request) {
+          bytes += chunk.length;
+          if (bytes > 1024 * 1024) {
+            response.writeHead(413).end('Map data must be no larger than 1 MB.');
+            return;
+          }
+          chunks.push(chunk);
+        }
+        let entry;
+        try {
+          entry = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (!entry || typeof entry.name !== 'string' || entry.name !== entry.name.trim() ||
+              !entry.name || entry.name.length > 80 || typeof entry.overwrite !== 'boolean') {
+            throw new Error('Provide a map name of 1–80 characters.');
+          }
+          readMapData(entry.map);
+        } catch (error) {
+          response.writeHead(400).end(`Invalid map: ${error.message}`);
+          return;
+        }
+        const save = async () => {
+          await mkdir(mapDirectory, { recursive: true });
+          const filename = path.join(mapDirectory, `${createHash('sha256').update(entry.name).digest('hex')}.json`);
+          const data = JSON.stringify({ name: entry.name, map: entry.map });
+          if (!entry.overwrite) {
+            await writeFile(filename, data, { flag: 'wx' });
+          } else {
+            const temporary = path.join(mapDirectory, `${randomUUID()}.tmp`);
+            try {
+              await writeFile(temporary, data, { flag: 'wx' });
+              await rename(temporary, filename);
+            } finally {
+              await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+            }
+          }
+        };
+        const operation = mapWrites.then(save);
+        mapWrites = operation.catch(() => {});
+        await operation;
+        response.writeHead(201).end('Map saved.');
+      } catch (error) {
+        if (error.code === 'EEXIST') response.writeHead(409).end('A map with that name already exists.');
+        else {
+          console.error('Unable to save map:', error);
+          response.writeHead(500).end('Unable to save the map.');
+        }
+      }
+      return;
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { Allow: 'GET, HEAD' }).end();
       return;
     }
     const target = path.resolve(dist, `.${pathname === '/' ? '/index.html' : pathname}`);

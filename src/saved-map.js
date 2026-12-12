@@ -1,4 +1,4 @@
-import { ContourEditError, applyLakeLayout, controlLayoutError, copyContourEdits, copyLakeLayout, createCourse, forestValidationError, lakeLayoutError, prepareContourEdits, trackValidationError, validCourseSettings } from './course.js';
+import { DEFAULT_POSITION_MAP_PENALTY, ContourEditError, applyLakeLayout, controlLayoutError, copyContourEdits, copyLakeLayout, createCourse, forestValidationError, lakeLayoutError, prepareContourEdits, trackValidationError, validCourseSettings, validPositionMapPenalty } from './course.js';
 import { DEFAULT_SPEED_SETTINGS, speedSettingsError } from './speed-settings.js';
 
 function sameTerrain(actual, expected) {
@@ -20,6 +20,7 @@ export function saveMapData(course) {
       controls: course.generatedControls, duration: course.duration
     },
     terrain: { peaks: course.peaks, groves: course.groves, cliffs: course.cliffs, lakes: course.generatedLakes },
+    positionMapPenalty: course.positionMapPenalty,
     speedSettings: { ...course.speedSettings },
     contourEdits: copyContourEdits(course.contourEdits),
     lakeLayout: copyLakeLayout(course.lakeLayout),
@@ -40,6 +41,8 @@ export function readMapData(data) {
   const { seed, size, hills, forest, controls, duration } = data.settings;
   const settings = { seed, size, hills, forest, controls, duration };
   const course = createCourse(settings);
+  const positionMapPenalty = data.positionMapPenalty === undefined ? DEFAULT_POSITION_MAP_PENALTY : data.positionMapPenalty;
+  if (!validPositionMapPenalty(positionMapPenalty)) throw new Error('Invalid position map penalty.');
   const speedSettings = data.speedSettings === undefined ? DEFAULT_SPEED_SETTINGS : data.speedSettings;
   const speedError = speedSettingsError(speedSettings);
   if (speedError) throw new Error(`Invalid saved speed settings: ${speedError}`);
@@ -67,6 +70,7 @@ export function readMapData(data) {
   }
   return {
     settings,
+    positionMapPenalty,
     speedSettings: { ...speedSettings },
     contourEdits: copyContourEdits(contourEdits),
     lakeLayout: copyLakeLayout(lakeLayout),

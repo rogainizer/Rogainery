@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { ContourEditError, FOREST_BOUNDARY_POINTS, MAX_LAKES, TRACK_HALF_WIDTH, applyLakeLayout, cliffElevation, controlLayoutError, controlPoints, copyContourEdits, copyLakeLayout, createCourse, crossesCliff, elevation, forestBoundary, forestValidationError, formatTime, groveBoundaryPoint, inForest, inGrove, inLake, insideForestBoundary, lakeBoundary, lakeLayoutError, lakeShorePoint, movementSpeed, nearbyControlIndex, onTrack, prepareContourEdits, punchControl, recordTrackPoint, scoreResult, trackValidationError, waterState } from './course.js';
+import { DEFAULT_POSITION_MAP_PENALTY, ContourEditError, FOREST_BOUNDARY_POINTS, MAX_LAKES, TRACK_HALF_WIDTH, applyLakeLayout, cliffElevation, controlLayoutError, controlPoints, copyContourEdits, copyLakeLayout, createCourse, crossesCliff, elevation, forestBoundary, forestValidationError, formatTime, groveBoundaryPoint, inForest, inGrove, inLake, insideForestBoundary, lakeBoundary, lakeLayoutError, lakeShorePoint, movementSpeed, nearbyControlIndex, onTrack, prepareContourEdits, punchControl, recordTrackPoint, scoreResult, trackValidationError, validPositionMapPenalty, waterState } from './course.js';
 import { createForest, moveAroundTrunks } from './trees.js';
 import { MultiplayerConnection } from './multiplayer.js';
 import { contourHandlePoints, drawContourPaths, drawMapContours, traceContours } from './contours.js';
 import { readMapData, saveMapData } from './saved-map.js';
 import { DEFAULT_SPEED_SETTINGS, SPEED_FIELDS, speedSettingsError } from './speed-settings.js';
+import { createMapHistory } from './map-history.js';
 import './style.css';
 
 const $ = id => document.getElementById(id);
@@ -43,6 +44,7 @@ let player = { x: 0, z: 0, yaw: 0, pitch: 0, stamina: 100, points: 0 };
 let startTime = 0;
 let previousTime = performance.now();
 let remaining = 0;
+let positionMapPenaltySeconds = 0;
 const keys = new Set();
 const markers = [];
 let dragging = false;
@@ -81,7 +83,9 @@ let editingContours = false;
 let selectedContour = -1;
 let contourMove = null;
 let loadingMapFile = false;
-const savedMapsKey = 'rogainery.saved-maps.v1';
+let selectedMap = false;
+let serverMaps = [];
+const mapHistory = createMapHistory();
 const remotePlayers = new Map();
 
 function isPlaying() {
@@ -736,27 +740,22 @@ function drawMap() {
   drawEventMap();
 }
 
-function generate() {
+function editMap(apply) {
+  const before = course && $('app').dataset.screen === 'editor' && !multiplayer
+    ? structuredClone(course) : null;
+  apply();
+  if (before) mapHistory.record(before, course);
+}
+
+function generate(recordHistory = true) {
   const settings = {
     seed: Math.floor(Math.random() * 4294967296),
     size: Number($('size').value), hills: Number($('hills').value), forest: Number($('forest').value),
     controls: Number($('controls').value), duration: Number($('duration').value)
   };
-  loadCourse(settings, false, null, null, null, null, course?.speedSettings);
-}
-
-function updateSpeedOptions() {
-  const keys = ['normal', 'faster', 'fastest'];
-  const names = ['Normal', 'Faster', 'Fastest'];
-  for (const id of ['speed', 'event-speed']) {
-    const select = $(id);
-    const selected = select.selectedIndex;
-    keys.forEach((key, index) => {
-      select.options[index].value = String(course.speedSettings[key]);
-      select.options[index].textContent = `${names[index]} · ${course.speedSettings[key]}×`;
-    });
-    select.selectedIndex = selected;
-  }
+  const apply = () => loadCourse(settings, false, null, null, null, null, course?.speedSettings, null, course?.positionMapPenalty);
+  if (recordHistory === false) apply();
+  else editMap(apply);
 }
 
 for (const field of SPEED_FIELDS) {
@@ -805,17 +804,18 @@ $('speed-form').addEventListener('submit', event => {
     }
     multiplayer.speedUpdatePending = true;
   } else {
-    course.speedSettings = settings;
-    updateSpeedOptions();
+    editMap(() => { course.speedSettings = settings; });
   }
   $('speed-dialog').close();
   updateTrackEditor();
 });
 
-function loadCourse(settings, preserveRoute = false, tracks = null, layout = null, forestEdits = null, lakeLayout = null, speedSettings = null, contourEdits = null) {
+function loadCourse(settings, preserveRoute = false, tracks = null, layout = null, forestEdits = null, lakeLayout = null, speedSettings = null, contourEdits = null, positionMapPenalty = DEFAULT_POSITION_MAP_PENALTY) {
   course = createCourse(settings);
+  course.positionMapPenalty = positionMapPenalty;
+  $('position-map-penalty').value = String(positionMapPenalty);
+  $('position-map-penalty-error').textContent = '';
   if (speedSettings) course.speedSettings = { ...speedSettings };
-  updateSpeedOptions();
   if (tracks) course.tracks = tracks.map(track => track.map(({ x, z }) => ({ x, z })));
   if (layout) setControlLayout(layout);
   if (forestEdits) course.forestEdits = copyForestEdits(forestEdits);
@@ -931,17 +931,20 @@ function updateTrackEditor(message = '') {
   const allowed = state === 'planning' && (!multiplayer || (multiplayer.id && multiplayer.host && !multiplayer.startAt));
   $('configure-speed').disabled = !allowed || pending || editing;
   $('configure-speed').title = multiplayer && !multiplayer.host ? 'Only the host can configure speed settings.' : '';
-  $('track-editor').classList.toggle('hidden', state !== 'planning');
-  $('edit-tracks').disabled = !allowed || pending || editingControls || editingForest || editingLakes || editingContours || !!draftTrack || movingTrackPoint >= 0 || insertingTrackPoint;
-  $('edit-tracks').textContent = editingTracks ? 'Done editing tracks' : 'Edit tracks';
+  $('track-editor').classList.toggle('hidden', state !== 'planning' || !editing);
+  $('tool-dialog-title').textContent = editingTracks ? 'Tracks' : editingControls ? 'Controls'
+    : editingForest ? 'Forest' : editingLakes ? 'Lakes' : editingContours ? 'Contours' : 'Editing options';
+  $('close-tool-dialog').disabled = pending;
+  $('edit-tracks').disabled = !allowed || pending;
   $('edit-tracks').title = multiplayer && !multiplayer.host ? 'Only the host can edit tracks.' : '';
   $('edit-tracks').setAttribute('aria-pressed', String(editingTracks));
   $('track-tools').classList.toggle('hidden', !editingTracks);
-  for (const id of ['size', 'hills', 'forest', 'controls', 'duration', 'regenerate', 'player-name']) {
+  for (const id of ['size', 'hills', 'forest', 'controls', 'duration', 'position-map-penalty', 'regenerate', 'player-name']) {
     $(id).disabled = !!multiplayer || editing || loadingMapFile;
   }
-  $('start').disabled = editing || loadingMapFile;
-  $('host-event').disabled = $('join-event').disabled = !!multiplayer || editing || loadingMapFile;
+  $('start').disabled = editing || loadingMapFile || !selectedMap;
+  $('host-event').disabled = !!multiplayer || editing || loadingMapFile || !selectedMap;
+  $('join-event').disabled = !!multiplayer || editing || loadingMapFile;
   $('ready').disabled = !multiplayer?.id || editing || pending;
   $('track-add').disabled = pending || !!draftTrack || movingTrackPoint >= 0 || insertingTrackPoint;
   $('track-insert').disabled = pending || selectedTrack < 0 || !!draftTrack || movingTrackPoint >= 0 || insertingTrackPoint;
@@ -952,7 +955,8 @@ function updateTrackEditor(message = '') {
   $('track-cancel').disabled = pending;
   if (state === 'planning') $('map-subtitle').textContent = editingTracks ? 'Edit terrain tracks on the map'
     : editingControls ? 'Edit controls on the map' : editingForest ? 'Edit forest areas on the map'
-      : editingLakes ? 'Edit lakes on the map' : editingContours ? 'Move a contour on the map' : 'Click the map to plot your route';
+      : editingLakes ? 'Edit lakes on the map' : editingContours ? 'Move a contour on the map'
+        : $('app').dataset.screen === 'editor' ? '' : 'Click the map to plot your route';
   $('track-instructions').textContent = message || (pending ? 'Saving tracks…'
     : draftTrack ? 'Click the map to add points, then select Finish track.'
       : movingTrackPoint >= 0 ? 'Click a new position for the selected point.'
@@ -968,111 +972,131 @@ function updateTrackEditor(message = '') {
 
 function updateMapStorage() {
   const disabled = state !== 'planning' || !!multiplayer || editingTracks || editingControls || editingForest || editingLakes || editingContours || loadingMapFile;
-  for (const id of ['map-name', 'saved-maps', 'save-map', 'download-map', 'import-map', 'map-file']) {
+  $('back-menu').disabled = loadingMapFile;
+  for (const id of ['map-name', 'save-server-map', 'download-map', 'import-map', 'map-file',
+    'server-maps', 'choose-server-map', 'choose-file-map', 'editor-server-maps', 'editor-load-server-map',
+    'open-load-map', 'open-save-map', 'open-options']) {
     $(id).disabled = disabled;
   }
-  for (const id of ['load-map', 'delete-map']) $(id).disabled = disabled || $('saved-maps').value === '';
-}
-
-function readSavedMaps() {
-  let text;
-  try {
-    text = localStorage.getItem(savedMapsKey);
-  } catch (error) {
-    throw new Error(`Cannot access browser storage: ${error.message}`);
-  }
-  if (text === null) return [];
-  let maps;
-  try {
-    maps = JSON.parse(text);
-  } catch {
-    throw new Error('Saved maps in browser storage are invalid. They have not been changed.');
-  }
-  if (!Array.isArray(maps) || maps.some(entry =>
-    !entry || typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 80 ||
-    !entry.map || typeof entry.map !== 'object')) {
-    throw new Error('Saved maps in browser storage are invalid. They have not been changed.');
-  }
-  return maps;
-}
-
-function writeSavedMaps(maps) {
-  try {
-    localStorage.setItem(savedMapsKey, JSON.stringify(maps));
-  } catch (error) {
-    throw new Error(`Unable to save maps in this browser: ${error.message}`);
-  }
-}
-
-function refreshSavedMaps(selectedName = '') {
-  const maps = readSavedMaps();
-  const select = $('saved-maps');
-  select.replaceChildren();
-  if (!maps.length) select.add(new Option('No saved maps', ''));
-  maps.forEach(entry => select.add(new Option(entry.name, entry.name)));
-  if (maps.some(entry => entry.name === selectedName)) select.value = selectedName;
-  updateMapStorage();
+  $('close-load-map').disabled = $('close-save-map').disabled = loadingMapFile;
 }
 
 function applySavedMap(data) {
   const saved = readMapData(data);
   if (route.length && !window.confirm('Loading this map will clear your planned route. Continue?')) return false;
   for (const id of ['size', 'hills', 'forest', 'controls', 'duration']) $(id).value = String(saved.settings[id]);
-  loadCourse(saved.settings, false, saved.tracks, saved.layout, saved.forestEdits, saved.lakeLayout, saved.speedSettings, saved.contourEdits);
+  loadCourse(saved.settings, false, saved.tracks, saved.layout, saved.forestEdits, saved.lakeLayout, saved.speedSettings, saved.contourEdits, saved.positionMapPenalty);
+  mapHistory.clear();
   return true;
 }
 
 function mapStatus(message) {
   $('map-status').textContent = message;
+  $('choice-status').textContent = message;
+  $('load-status').textContent = message;
+  $('editor-status').textContent = message;
 }
 
-$('save-map').addEventListener('click', () => {
+async function refreshServerMaps() {
+  serverMaps = [];
+  const selects = [$('server-maps'), $('editor-server-maps')];
+  for (const select of selects) select.replaceChildren(new Option('Loading server maps…', ''));
+  try {
+    const response = await fetch('/api/maps', { cache: 'no-store' });
+    if (!response.ok) throw new Error(`Server maps unavailable (${response.status}). Start the Rogainery server.`);
+    const maps = await response.json();
+    if (!Array.isArray(maps) || maps.some(entry => !entry || typeof entry.name !== 'string' || !entry.map)) {
+      throw new Error('The server returned an invalid map list.');
+    }
+    serverMaps = maps;
+    for (const select of selects) {
+      select.replaceChildren(new Option(maps.length ? 'Select a server map' : 'No server maps', ''));
+      maps.forEach(entry => select.add(new Option(entry.name, entry.name)));
+    }
+  } catch (error) {
+    for (const select of selects) select.replaceChildren(new Option('Server maps unavailable', ''));
+    throw error;
+  }
+}
+
+function chooseMap(data, name) {
+  if (!applySavedMap(data)) return;
+  $('map-name').value = name;
+  selectedMap = true;
+  $('app').classList.add('map-selected');
+  mapStatus(`Loaded "${name}".`);
+  updateTrackEditor();
+  if ($('load-map-dialog').open) $('load-map-dialog').close();
+  if ($('app').dataset.screen === 'solo') showSoloPlanning();
+}
+
+function showSoloPlanning() {
+  $('phase-label').textContent = 'COURSE PLANNING';
+  $('mode-label').textContent = 'SOLO';
+  $('sidebar-title').textContent = 'Plan your course';
+  $('sidebar-description').textContent = 'Click the map to plot your route, then go to the start.';
+  $('step-badge').textContent = '01 / 02';
+}
+
+function loadServerMap(selectId) {
+  try {
+    const entry = serverMaps.find(map => map.name === $(selectId).value);
+    if (!entry) throw new Error('Select a server map first.');
+    chooseMap(entry.map, entry.name);
+  } catch (error) {
+    mapStatus(`Unable to load map: ${error.message}`);
+  }
+}
+$('choose-server-map').addEventListener('click', () => loadServerMap('server-maps'));
+$('editor-load-server-map').addEventListener('click', () => loadServerMap('editor-server-maps'));
+$('choose-file-map').addEventListener('click', () => $('map-file').click());
+$('open-load-map').addEventListener('click', () => {
+  mapStatus('');
+  $('load-map-dialog').showModal();
+  refreshServerMaps().catch(error => mapStatus(error.message));
+});
+$('open-save-map').addEventListener('click', () => {
+  mapStatus('');
+  $('save-map-dialog').showModal();
+});
+$('open-options').addEventListener('click', () => $('options-dialog').showModal());
+for (const [button, dialog] of [['close-load-map', 'load-map-dialog'], ['close-save-map', 'save-map-dialog'], ['close-options', 'options-dialog']]) {
+  $(button).addEventListener('click', () => $(dialog).close());
+}
+for (const id of ['load-map-dialog', 'save-map-dialog']) {
+  $(id).addEventListener('cancel', event => { if (loadingMapFile) event.preventDefault(); });
+}
+$('save-server-map').addEventListener('click', async () => {
   const name = $('map-name').value.trim();
   if (!name) {
     mapStatus('Enter a name for this map.');
     return;
   }
+  loadingMapFile = true;
+  updateTrackEditor();
   try {
-    const maps = readSavedMaps();
-    const index = maps.findIndex(entry => entry.name === name);
-    if (index >= 0 && !window.confirm(`Replace the saved map "${name}"?`)) return;
-    const entry = { name, map: saveMapData(course) };
-    if (index >= 0) maps[index] = entry;
-    else maps.push(entry);
-    writeSavedMaps(maps);
-    refreshSavedMaps(name);
-    mapStatus(`Saved "${name}" in this browser.`);
+    const map = saveMapData(course);
+    const save = overwrite => fetch('/api/maps', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, map, overwrite })
+    });
+    let response = await save(false);
+    if (response.status === 409) {
+      if (!window.confirm(`Replace the server map "${name}" for everyone?`)) return;
+      response = await save(true);
+    }
+    if (!response.ok) throw new Error(await response.text());
+    try {
+      await refreshServerMaps();
+      mapStatus(`Saved "${name}" on the server.`);
+    } catch (error) {
+      mapStatus(`Saved "${name}", but could not refresh server maps: ${error.message}`);
+    }
   } catch (error) {
-    mapStatus(error.message);
-  }
-});
-
-$('saved-maps').addEventListener('change', updateMapStorage);
-$('load-map').addEventListener('click', () => {
-  try {
-    const entry = readSavedMaps().find(saved => saved.name === $('saved-maps').value);
-    if (!entry) throw new Error('The selected saved map is no longer available.');
-    if (!applySavedMap(entry.map)) return;
-    $('map-name').value = entry.name;
-    mapStatus(`Loaded "${entry.name}".`);
-  } catch (error) {
-    mapStatus(`Unable to load map: ${error.message}`);
-  }
-});
-
-$('delete-map').addEventListener('click', () => {
-  try {
-    const maps = readSavedMaps();
-    const index = maps.findIndex(saved => saved.name === $('saved-maps').value);
-    const entry = maps[index];
-    if (!entry) throw new Error('The selected saved map is no longer available.');
-    if (!window.confirm(`Delete the saved map "${entry.name}" from this browser?`)) return;
-    maps.splice(index, 1);
-    writeSavedMaps(maps);
-    refreshSavedMaps();
-    mapStatus(`Deleted "${entry.name}" from this browser.`);
-  } catch (error) {
-    mapStatus(error.message);
+    mapStatus(`Unable to save server map: ${error.message}`);
+  } finally {
+    loadingMapFile = false;
+    updateTrackEditor();
   }
 });
 
@@ -1105,7 +1129,7 @@ $('map-file').addEventListener('change', async event => {
     if (state !== 'planning' || multiplayer || editingTracks || editingControls || editingForest || editingLakes || editingContours) {
       throw new Error('Return to solo planning before loading a map.');
     }
-    if (applySavedMap(data)) mapStatus('Map file loaded.');
+    chooseMap(data, file.name);
   } catch (error) {
     mapStatus(`Unable to load map: ${error.message}`);
   } finally {
@@ -1117,9 +1141,7 @@ $('map-file').addEventListener('change', async event => {
 function updateControlEditor(message = '') {
   const pending = !!(multiplayer?.trackUpdatePending || multiplayer?.controlUpdatePending || multiplayer?.forestUpdatePending || multiplayer?.lakeUpdatePending || multiplayer?.contourUpdatePending || multiplayer?.speedUpdatePending || loadingMapFile);
   const allowed = state === 'planning' && (!multiplayer || (multiplayer.id && multiplayer.host && !multiplayer.startAt));
-  $('control-editor').classList.toggle('hidden', state !== 'planning');
-  $('edit-controls').disabled = !allowed || pending || editingTracks || editingForest || editingLakes || editingContours || !!controlEditAction;
-  $('edit-controls').textContent = editingControls ? 'Done editing controls' : 'Edit controls';
+  $('edit-controls').disabled = !allowed || pending;
   $('edit-controls').title = multiplayer && !multiplayer.host ? 'Only the host can edit controls.' : '';
   $('edit-controls').setAttribute('aria-pressed', String(editingControls));
   $('control-tools').classList.toggle('hidden', !editingControls);
@@ -1141,8 +1163,7 @@ function updateControlEditor(message = '') {
 function updateForestEditor(message = '') {
   const pending = !!(multiplayer?.trackUpdatePending || multiplayer?.controlUpdatePending || multiplayer?.forestUpdatePending || multiplayer?.lakeUpdatePending || multiplayer?.contourUpdatePending || multiplayer?.speedUpdatePending || loadingMapFile);
   const allowed = state === 'planning' && (!multiplayer || (multiplayer.id && multiplayer.host && !multiplayer.startAt));
-  $('edit-forest').disabled = !allowed || pending || editingTracks || editingControls || editingLakes || editingContours || movingForestPoint >= 0;
-  $('edit-forest').textContent = editingForest ? 'Done editing forest areas' : 'Edit forest areas';
+  $('edit-forest').disabled = !allowed || pending;
   $('edit-forest').title = multiplayer && !multiplayer.host ? 'Only the host can edit forests.' : '';
   $('edit-forest').setAttribute('aria-pressed', String(editingForest));
   $('forest-tools').classList.toggle('hidden', !editingForest);
@@ -1158,8 +1179,7 @@ function updateLakeEditor(message = '') {
   const pending = !!(multiplayer?.trackUpdatePending || multiplayer?.controlUpdatePending || multiplayer?.forestUpdatePending || multiplayer?.lakeUpdatePending || multiplayer?.contourUpdatePending || multiplayer?.speedUpdatePending || loadingMapFile);
   const allowed = state === 'planning' && (!multiplayer || (multiplayer.id && multiplayer.host && !multiplayer.startAt));
   const action = addingLake || movingLakePoint >= 0;
-  $('edit-lakes').disabled = !allowed || pending || editingTracks || editingControls || editingForest || editingContours || action;
-  $('edit-lakes').textContent = editingLakes ? 'Done editing lakes' : 'Edit lakes';
+  $('edit-lakes').disabled = !allowed || pending;
   $('edit-lakes').title = multiplayer && !multiplayer.host ? 'Only the host can edit lakes.' : '';
   $('edit-lakes').setAttribute('aria-pressed', String(editingLakes));
   $('lake-tools').classList.toggle('hidden', !editingLakes);
@@ -1177,15 +1197,15 @@ function updateLakeEditor(message = '') {
 function updateContourEditor(message = '') {
   const pending = !!(multiplayer?.trackUpdatePending || multiplayer?.controlUpdatePending || multiplayer?.forestUpdatePending || multiplayer?.lakeUpdatePending || multiplayer?.contourUpdatePending || multiplayer?.speedUpdatePending || loadingMapFile);
   const allowed = state === 'planning' && (!multiplayer || (multiplayer.id && multiplayer.host && !multiplayer.startAt));
-  $('edit-contours').disabled = !allowed || pending || editingTracks || editingControls || editingForest || editingLakes;
-  $('edit-contours').textContent = editingContours ? 'Done editing contours' : 'Edit contours';
+  $('edit-contours').disabled = !allowed || pending;
   $('edit-contours').title = multiplayer && !multiplayer.host ? 'Only the host can edit contours.' : '';
   $('edit-contours').setAttribute('aria-pressed', String(editingContours));
   $('contour-tools').classList.toggle('hidden', !editingContours);
+  $('contour-instructions').classList.toggle('hidden', !editingContours);
   $('contour-cancel').classList.toggle('hidden', !contourMove);
   $('contour-cancel').disabled = pending;
   $('contour-instructions').textContent = message || (pending ? 'Saving contour…'
-    : contourMove ? `Click the new position for the selected ${contourMove.level} m contour point.`
+    : contourMove ? `Click the new position for the ${contourMove.level} m contour point, 1–30 metres across the slope.`
       : selectedContour >= 0 ? 'Click a point to move it, or select another contour.'
         : 'Click a contour to select it.');
 }
@@ -1231,7 +1251,7 @@ function commitContourEdits(edits, target) {
     contourMove.target = target;
   } else {
     contourMove.target = target;
-    replaceContourEdits(edits, prepared);
+    editMap(() => replaceContourEdits(edits, prepared));
   }
   return true;
 }
@@ -1266,7 +1286,7 @@ function commitLakeLayout(layout) {
       return false;
     }
     multiplayer.lakeUpdatePending = true;
-  } else replaceLakeLayout(layout);
+  } else editMap(() => replaceLakeLayout(layout));
   return true;
 }
 
@@ -1301,7 +1321,7 @@ function commitForestEdits(edits) {
       return false;
     }
     multiplayer.forestUpdatePending = true;
-  } else replaceForestEdits(edits);
+  } else editMap(() => replaceForestEdits(edits));
   return true;
 }
 
@@ -1347,7 +1367,7 @@ function commitControlLayout(layout) {
       return false;
     }
     multiplayer.controlUpdatePending = true;
-  } else replaceControlLayout(layout);
+  } else editMap(() => replaceControlLayout(layout));
   return true;
 }
 
@@ -1380,12 +1400,13 @@ function commitTracks(tracks) {
       return false;
     }
     multiplayer.trackUpdatePending = true;
-  } else replaceTracks(tracks);
+  } else editMap(() => replaceTracks(tracks));
   return true;
 }
 
 function setLobbyControls(joined) {
-  for (const id of ['size', 'hills', 'forest', 'controls', 'duration', 'regenerate', 'player-name']) $(id).disabled = joined;
+  $('app').classList.toggle('lobby-open', joined);
+  for (const id of ['size', 'hills', 'forest', 'controls', 'duration', 'position-map-penalty', 'regenerate', 'player-name']) $(id).disabled = joined;
   $('start').classList.toggle('hidden', joined);
   $('solo-note').classList.toggle('hidden', joined);
   $('multiplayer-actions').classList.toggle('hidden', joined);
@@ -1471,6 +1492,10 @@ function beginMultiplayer() {
 
 function startNetwork(type) {
   if (multiplayer) return;
+  if (type === 'create' && !selectedMap) {
+    showNetworkNotice('Choose a map before creating an event.');
+    return;
+  }
   const name = $('player-name').value.trim();
   if (!name || name.length > 24) {
     showNetworkNotice('Enter a player name of 1–24 characters.');
@@ -1488,8 +1513,9 @@ function startNetwork(type) {
     initial.lakeLayout = copyLakeLayout(course.lakeLayout);
     initial.contourEdits = copyContourEdits(course.contourEdits);
     initial.speedSettings = { ...course.speedSettings };
+    initial.positionMapPenalty = course.positionMapPenalty;
   }
-  const session = { id: null, players: [], ready: false, startAt: null, lastPosition: 0, actionPending: false };
+  const session = { id: null, players: [], ready: false, startAt: null, lastPosition: 0, actionPending: false, positionPenaltyPending: 0 };
   multiplayer = session;
   setLobbyControls(true);
   $('lobby-players').replaceChildren();
@@ -1502,7 +1528,7 @@ function startNetwork(type) {
     multiplayer = null;
     clearRemotePlayers();
     setLobbyControls(false);
-    $('host-event').disabled = $('join-event').disabled = false;
+    updateTrackEditor();
     const explanation = session.id
       ? `Disconnected from the event${reason ? `: ${reason}` : '.'} You cannot rejoin; an active player is marked DNF.`
       : 'Unable to connect. Open the multiplayer server address after starting it; see the hosting instructions.';
@@ -1534,7 +1560,7 @@ function leaveNetwork() {
   multiplayer = null;
   clearRemotePlayers();
   setLobbyControls(false);
-  $('host-event').disabled = $('join-event').disabled = false;
+  updateTrackEditor();
 }
 
 function handleNetworkMessage(session, message) {
@@ -1547,7 +1573,7 @@ function handleNetworkMessage(session, message) {
       course.hills === message.settings.hills && course.forest === message.settings.forest &&
       course.generatedControls === message.settings.controls && course.duration === message.settings.duration;
     for (const id of ['size', 'hills', 'forest', 'controls', 'duration']) $(id).value = String(message.settings[id]);
-    loadCourse(message.settings, preserveRoute, message.tracks, message.layout, message.forestEdits, message.lakeLayout, message.speedSettings, message.contourEdits);
+    loadCourse(message.settings, preserveRoute, message.tracks, message.layout, message.forestEdits, message.lakeLayout, message.speedSettings, message.contourEdits, message.positionMapPenalty);
     setLobbyControls(true);
     $('network-status').textContent = 'Connected. Plan your route privately.';
   } else if (message.type === 'clock') {
@@ -1558,10 +1584,10 @@ function handleNetworkMessage(session, message) {
     session.contourUpdatePending = false;
     replaceContourEdits(message.contourEdits);
     updateTrackEditor();
+    if (editingContours) updateContourEditor('Contour moved. Select another point or contour.');
   } else if (message.type === 'speed_settings_updated') {
     session.speedUpdatePending = false;
     course.speedSettings = { ...message.speedSettings };
-    updateSpeedOptions();
     updateTrackEditor();
   } else if (message.type === 'tracks_updated') {
     session.trackUpdatePending = false;
@@ -1616,6 +1642,9 @@ function handleNetworkMessage(session, message) {
     $('event-copy').textContent = `Control ${message.number} punched! +${message.points} points.`;
     drawMap();
     updateHud();
+  } else if (message.type === 'position_map_penalty') {
+    session.positionPenaltyPending = Math.max(0, session.positionPenaltyPending - 1);
+    positionMapPenaltySeconds = message.seconds + session.positionPenaltyPending * course.positionMapPenalty * 60;
   } else if (message.type === 'you_finished') {
     session.actionPending = false;
     waitForResults();
@@ -1699,11 +1728,11 @@ async function enterFullscreen(allowLobby = false) {
 
 function goToStart(sharedStart = false) {
   state = 'waiting';
+  positionMapPenaltySeconds = 0;
   updateTrackEditor();
   remaining = course.duration * 60;
   resetAids();
-  $('app').classList.add('is-playing');
-  $('event-speed').selectedIndex = $('speed').selectedIndex;
+  $('app').classList.add('is-playing', 'event-view');
   $('event-settings').classList.remove('hidden');
   $('setup').classList.add('hidden');
   $('event-panel').classList.remove('hidden');
@@ -1744,7 +1773,7 @@ function requestLook() {
   const request = renderer.domElement.requestPointerLock();
   if (request) request.catch(error => {
     console.error('Unable to capture the mouse:', error);
-    $('world-hint').textContent = 'MOUSE CAPTURE UNAVAILABLE — DRAG TO LOOK';
+    $('world-hint').textContent = '';
   });
 }
 
@@ -1809,7 +1838,7 @@ function leavePlayView() {
 }
 
 function finishEvent() {
-  remaining = course.duration * 60 - (Date.now() - startTime) / 1000;
+  remaining = course.duration * 60 - (Date.now() - startTime) / 1000 - positionMapPenaltySeconds;
   state = 'finished';
   leavePlayView();
   const result = scoreResult(player.points, remaining);
@@ -1824,7 +1853,7 @@ function finishEvent() {
   $('actual-route-legend').classList.remove('hidden');
   drawMap();
   updateHud();
-  showModal('Welcome back.', `<p>You collected <strong>${result.points} points</strong> across ${course.controls.filter(c => c.found).length} controls.</p><div class="result-row"><span>Late penalty</span><strong>−${result.penalty} points</strong></div><div class="result-row total"><span>Final score</span><strong>${result.total} points</strong></div><p>Time ${remaining < 0 ? 'over' : 'remaining'}: ${formatTime(Math.abs(remaining))}</p>`, 'VIEW COURSE', 'EVENT COMPLETE');
+  showModal('Welcome back.', `<p>You collected <strong>${result.points} points</strong> across ${course.controls.filter(c => c.found).length} controls.</p><div class="result-row"><span>Position map time penalty</span><strong>${formatTime(positionMapPenaltySeconds)}</strong></div><div class="result-row"><span>Late penalty</span><strong>−${result.penalty} points</strong></div><div class="result-row total"><span>Final score</span><strong>${result.total} points</strong></div><p>Time ${remaining < 0 ? 'over' : 'remaining'}: ${formatTime(Math.abs(remaining))}</p>`, 'VIEW COURSE', 'EVENT COMPLETE');
 }
 
 function updateWaitingResults() {
@@ -1878,7 +1907,7 @@ function showMultiplayerResults(players) {
     name.textContent = result.name;
     score.textContent = result.status === 'dnf'
       ? 'DNF'
-      : `${result.result.total} points · ${result.result.controls} controls · ${formatTime(result.result.elapsed)}${result.result.penalty ? ` · −${result.result.penalty} late` : ''}`;
+      : `${result.result.total} points · ${result.result.controls} controls · ${formatTime(result.result.elapsed)}${result.result.positionMapPenaltySeconds ? ` · ${formatTime(result.result.positionMapPenaltySeconds)} position map penalty` : ''}${result.result.penalty ? ` · −${result.result.penalty} late` : ''}`;
     row.append(name, score);
     list.append(row);
   });
@@ -1898,7 +1927,7 @@ function updatePlayer(delta) {
     const height = terrainHeight(player.x, player.z);
     const slope = (terrainHeight(player.x + dx * 2, player.z + dz * 2) - height) / 2;
     const water = waterState(course, player.x, player.z);
-    const speed = movementSpeed({ running, stamina: player.stamina, forest: inForest(course, player.x, player.z), track: onTrack(course, player.x, player.z), water: water !== 'land', swimming: water === 'swimming', slope, multiplier: Number($('speed').value), speedSettings: course.speedSettings, ...aids, assistedMap });
+    const speed = movementSpeed({ running, stamina: player.stamina, forest: inForest(course, player.x, player.z), track: onTrack(course, player.x, player.z), water: water !== 'land', swimming: water === 'swimming', slope, multiplier: course.speedSettings.fastest, speedSettings: course.speedSettings, ...aids, assistedMap });
     const limit = course.size / 2 - 2;
     const next = {
       x: THREE.MathUtils.clamp(player.x + dx * speed * delta, -limit, limit),
@@ -1939,7 +1968,7 @@ function animate(now) {
   if (isPlaying()) {
     if (state === 'active') {
       const elapsed = multiplayer ? multiplayer.connection.serverNow() - multiplayer.startAt : Date.now() - startTime;
-      remaining = course.duration * 60 - elapsed / 1000;
+      remaining = course.duration * 60 - elapsed / 1000 - positionMapPenaltySeconds;
     }
     updatePlayer(delta);
     if (multiplayer && state === 'active' && now - multiplayer.lastPosition >= 100) sendPosition();
@@ -1947,7 +1976,7 @@ function animate(now) {
   }
   if (multiplayer?.startAt && state === 'planning') updateCountdown();
   if (remotePlayers.size) updateRemotePlayers(delta);
-  renderer.render(scene, camera);
+  if (isPlaying()) renderer.render(scene, camera);
   requestAnimationFrame(animate);
 }
 
@@ -2008,6 +2037,7 @@ canvas.addEventListener('click', event => {
   const rect = canvas.getBoundingClientRect();
   if (editingContours) {
     if (multiplayer?.contourUpdatePending) return;
+    let moved = false;
     const point = {
       x: ((event.clientX - rect.left) / rect.width - 0.5) * course.size,
       z: ((event.clientY - rect.top) / rect.height - 0.5) * course.size
@@ -2016,6 +2046,7 @@ canvas.addEventListener('click', event => {
       const edits = copyContourEdits(course.contourEdits);
       edits.push({ level: contourMove.level, source: contourMove.source, target: point });
       if (!commitContourEdits(edits, point)) return;
+      moved = !multiplayer;
     } else {
       let closest = 14 * course.size / rect.width;
       if (selectedContour >= 0) {
@@ -2030,6 +2061,7 @@ canvas.addEventListener('click', event => {
       if (!contourMove) selectedContour = nearestContour(point, 12 * course.size / rect.width)?.index ?? -1;
     }
     updateTrackEditor();
+    if (moved) updateContourEditor('Contour moved. Select another point or contour.');
     drawMap();
     return;
   }
@@ -2207,11 +2239,132 @@ canvas.addEventListener('click', event => {
     drawMap();
     return;
   }
+  if ($('app').dataset.screen === 'editor') return;
   route.push({ x: (event.clientX - rect.left) / rect.width * canvas.width, y: (event.clientY - rect.top) / rect.height * canvas.height });
   drawMap();
 });
+function closeActiveEditor() {
+  if (draftTrack?.length && !window.confirm('Discard the unfinished track?')) return false;
+  if (editingTracks) closeTrackEditor();
+  else if (editingControls) closeControlEditor();
+  else if (editingForest) closeForestEditor();
+  else if (editingLakes) closeLakeEditor();
+  else if (editingContours) closeContourEditor();
+  return true;
+}
+
+function undoMapEdit() {
+  if (draftTrack) {
+    if (draftTrack.length) draftTrack.pop();
+    else draftTrack = null;
+    updateTrackEditor();
+    drawMap();
+    return;
+  }
+  const previous = mapHistory.undo();
+  if (!previous) {
+    mapStatus('Nothing to undo.');
+    return;
+  }
+  course = previous;
+  selectedTrack = movingTrackPoint = selectedControl = selectedForest = movingForestPoint =
+    selectedLake = movingLakePoint = selectedContour = -1;
+  insertingTrackPoint = false;
+  controlEditAction = null;
+  addingLake = false;
+  lakeCenter = null;
+  contourMove = null;
+  contourPaths = null;
+  for (const [id, value] of Object.entries({
+    size: course.size, hills: course.hills, forest: course.forest,
+    controls: course.generatedControls, duration: course.duration, 'position-map-penalty': course.positionMapPenalty
+  })) $(id).value = String(value);
+  $('position-map-penalty-error').textContent = '';
+  player.x = course.start.x;
+  player.z = course.start.z + 7;
+  createTerrain();
+  updateCamera();
+  updateTrackEditor();
+  drawMap();
+  mapStatus('Undid the last map change.');
+}
+
+document.addEventListener('keydown', event => {
+  if (event.code !== 'KeyZ' || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+      event.repeat || event.defaultPrevented || state !== 'planning' || multiplayer ||
+      $('app').dataset.screen !== 'editor' || loadingMapFile ||
+      !$('modal').classList.contains('hidden') || document.querySelector('dialog[open]:not(#options-dialog)') ||
+      event.target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return;
+  event.preventDefault();
+  undoMapEdit();
+});
+
+const toolDialog = $('track-editor');
+const toolDragHandle = $('tool-drag-handle');
+let toolDrag = null;
+
+function moveToolDialog(left, top) {
+  const rect = toolDialog.getBoundingClientRect();
+  const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+  const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+  toolDialog.style.left = `${Math.max(8, Math.min(maxLeft, left))}px`;
+  toolDialog.style.top = `${Math.max(8, Math.min(maxTop, top))}px`;
+  toolDialog.style.right = 'auto';
+}
+
+toolDragHandle.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  const rect = toolDialog.getBoundingClientRect();
+  toolDrag = { pointerId: event.pointerId, x: event.clientX - rect.left, y: event.clientY - rect.top };
+  toolDragHandle.setPointerCapture(event.pointerId);
+  event.preventDefault();
+});
+toolDragHandle.addEventListener('pointermove', event => {
+  if (toolDrag?.pointerId === event.pointerId) moveToolDialog(event.clientX - toolDrag.x, event.clientY - toolDrag.y);
+});
+toolDragHandle.addEventListener('pointerup', event => {
+  if (toolDrag?.pointerId === event.pointerId) toolDrag = null;
+});
+toolDragHandle.addEventListener('lostpointercapture', () => { toolDrag = null; });
+toolDragHandle.addEventListener('keydown', event => {
+  const offsets = { ArrowLeft: [-10, 0], ArrowRight: [10, 0], ArrowUp: [0, -10], ArrowDown: [0, 10] };
+  const offset = offsets[event.key];
+  if (!offset) return;
+  event.preventDefault();
+  const rect = toolDialog.getBoundingClientRect();
+  moveToolDialog(rect.left + offset[0], rect.top + offset[1]);
+});
+new ResizeObserver(() => {
+  if (!toolDialog.classList.contains('hidden') && toolDialog.style.left) {
+    const rect = toolDialog.getBoundingClientRect();
+    moveToolDialog(rect.left, rect.top);
+  }
+}).observe(toolDialog);
+window.addEventListener('resize', () => {
+  if (!toolDialog.classList.contains('hidden') && toolDialog.style.left) {
+    const rect = toolDialog.getBoundingClientRect();
+    moveToolDialog(rect.left, rect.top);
+  }
+});
+$('close-tool-dialog').addEventListener('click', () => {
+  const active = $('map-toolbar').querySelector('[aria-pressed="true"]');
+  if (closeActiveEditor()) active?.focus();
+});
+
+$('map-toolbar').addEventListener('keydown', event => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const buttons = Array.from($('map-toolbar').querySelectorAll('button:not(:disabled)'));
+  const index = buttons.indexOf(document.activeElement);
+  if (index < 0 || !buttons.length) return;
+  event.preventDefault();
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+    : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+  buttons[next].focus();
+});
+
 $('edit-contours').addEventListener('click', () => {
-  if (editingContours) return closeContourEditor();
+  const active = editingContours;
+  if (!closeActiveEditor() || active) return;
   if (multiplayer?.ready) multiplayer.connection.send({ type: 'ready', ready: false });
   editingContours = true;
   updateTrackEditor();
@@ -2223,10 +2376,8 @@ $('contour-cancel').addEventListener('click', () => {
   drawMap();
 });
 $('edit-lakes').addEventListener('click', () => {
-  if (editingLakes) {
-    closeLakeEditor();
-    return;
-  }
+  const active = editingLakes;
+  if (!closeActiveEditor() || active) return;
   if (multiplayer?.ready) multiplayer.connection.send({ type: 'ready', ready: false });
   editingLakes = true;
   updateTrackEditor();
@@ -2255,10 +2406,8 @@ $('lake-cancel').addEventListener('click', () => {
   drawMap();
 });
 $('edit-forest').addEventListener('click', () => {
-  if (editingForest) {
-    closeForestEditor();
-    return;
-  }
+  const active = editingForest;
+  if (!closeActiveEditor() || active) return;
   if (multiplayer?.ready) multiplayer.connection.send({ type: 'ready', ready: false });
   editingForest = true;
   updateTrackEditor();
@@ -2270,10 +2419,8 @@ $('forest-cancel').addEventListener('click', () => {
   drawMap();
 });
 $('edit-controls').addEventListener('click', () => {
-  if (editingControls) {
-    closeControlEditor();
-    return;
-  }
+  const active = editingControls;
+  if (!closeActiveEditor() || active) return;
   if (multiplayer?.ready) multiplayer.connection.send({ type: 'ready', ready: false });
   editingControls = true;
   const unused = Array.from({ length: 91 }, (_, index) => index + 20)
@@ -2321,10 +2468,8 @@ $('control-cancel').addEventListener('click', () => {
   drawMap();
 });
 $('edit-tracks').addEventListener('click', () => {
-  if (editingTracks) {
-    closeTrackEditor();
-    return;
-  }
+  const active = editingTracks;
+  if (!closeActiveEditor() || active) return;
   if (multiplayer?.ready) multiplayer.connection.send({ type: 'ready', ready: false });
   editingTracks = true;
   updateTrackEditor();
@@ -2374,11 +2519,23 @@ $('toggle-actual-route').addEventListener('click', () => {
 });
 $('regenerate').addEventListener('click', generate);
 for (const id of ['size', 'hills', 'forest', 'controls']) $(id).addEventListener('change', generate);
-$('duration').addEventListener('change', () => { course.duration = Number($('duration').value); });
-$('speed').addEventListener('focus', () => keys.clear());
-$('event-speed').addEventListener('focus', () => { keys.clear(); stopDragging(); });
-$('event-speed').addEventListener('change', () => { $('speed').selectedIndex = $('event-speed').selectedIndex; });
-$('start').addEventListener('click', () => goToStart());
+$('duration').addEventListener('change', () => {
+  editMap(() => { course.duration = Number($('duration').value); });
+});
+$('position-map-penalty').addEventListener('change', event => {
+  const input = event.target;
+  const value = input.value === '' ? NaN : Number(input.value);
+  if (!validPositionMapPenalty(value)) {
+    $('position-map-penalty-error').textContent = 'Enter a whole number of minutes from 0 to 1440.';
+    input.value = String(course.positionMapPenalty);
+    return;
+  }
+  $('position-map-penalty-error').textContent = '';
+  editMap(() => { course.positionMapPenalty = value; });
+});
+$('start').addEventListener('click', () => {
+  if (state === 'planning' && selectedMap && !loadingMapFile && $('app').dataset.screen === 'solo') goToStart();
+});
 $('host-event').addEventListener('click', () => startNetwork('create'));
 $('join-event').addEventListener('click', () => startNetwork('join'));
 $('ready').addEventListener('click', () => {
@@ -2396,11 +2553,12 @@ $('leave-event').addEventListener('click', () => {
 });
 $('fullscreen-button').addEventListener('click', () => { enterFullscreen(); });
 function returnToPlanning(replay = false) {
+  const previousScreen = $('app').dataset.screen;
   leaveNetwork();
   setLobbyControls(false);
-  $('host-event').disabled = $('join-event').disabled = false;
   $('network-status').textContent = 'To host or join, open the multiplayer server address.';
   state = 'planning';
+  $('app').classList.remove('event-view');
   $('setup').classList.remove('hidden'); $('event-panel').classList.add('hidden'); $('play-hud').classList.add('hidden'); $('crosshair').classList.add('hidden');
   $('phase-label').textContent = 'COURSE PLANNING'; $('sidebar-title').textContent = 'Plan your course'; $('sidebar-description').textContent = 'The best route is the one you choose.';
   $('step-badge').textContent = '01 / 02'; $('map-subtitle').textContent = 'Click the map to plot your route'; $('clear-route').classList.remove('hidden');
@@ -2410,9 +2568,22 @@ function returnToPlanning(replay = false) {
     loadCourse({
       seed: course.seed, size: course.size, hills: course.hills, forest: course.forest,
       controls: course.generatedControls, duration: course.duration
-    }, false, course.tracks, controlLayout(), course.forestEdits, course.lakeLayout, course.speedSettings, copyContourEdits(course.contourEdits));
-  } else generate();
+    }, false, course.tracks, controlLayout(), course.forestEdits, course.lakeLayout, course.speedSettings, copyContourEdits(course.contourEdits), course.positionMapPenalty);
+  }
   updateTrackEditor();
+  if (replay && previousScreen === 'multi') {
+    selectedMap = true;
+    $('app').classList.add('map-selected');
+    updateTrackEditor();
+  } else if (replay) {
+    $('app').dataset.screen = 'solo';
+    selectedMap = true;
+    $('app').classList.add('map-selected');
+    showSoloPlanning();
+    updateTrackEditor();
+  } else {
+    openScreen('home');
+  }
 }
 
 $('replay-course').addEventListener('click', () => {
@@ -2454,7 +2625,26 @@ document.addEventListener('keydown', event => {
   if (event.target instanceof HTMLSelectElement) return;
   if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'KeyE', 'KeyM', 'KeyC', 'KeyT'].includes(event.code)) event.preventDefault();
   if (!event.repeat && event.code === 'KeyM') {
-    assistedMap = !aids.map && event.shiftKey;
+    const openingPositionMap = !aids.map && event.shiftKey;
+    if (openingPositionMap && state === 'active') {
+      if (multiplayer) {
+        if (multiplayer.actionPending) {
+          showNetworkNotice('Wait for your previous action before opening the position map.');
+          return;
+        }
+        if (!multiplayer.connection.send({ type: 'position_map_opened' })) {
+          showNetworkNotice('Cannot open the position map: the connection is not open.');
+          return;
+        }
+        multiplayer.positionPenaltyPending++;
+      }
+      const penalty = course.positionMapPenalty * 60;
+      positionMapPenaltySeconds += penalty;
+      remaining -= penalty;
+      updateHud();
+      if (penalty) showNetworkNotice(`Position map: ${formatTime(penalty)} time penalty.`);
+    }
+    assistedMap = openingPositionMap;
     setAid('map', !aids.map);
     $('event-map-title').textContent = assistedMap ? 'MAP WITH POSITION' : 'COURSE MAP';
     if (aids.map) drawEventMap();
@@ -2488,9 +2678,9 @@ function showHelp() {
   stopDragging();
   const startGuide = multiplayer
     ? 'Plan privately on the shared map. Once everyone is ready, the event starts automatically after a countdown.'
-    : 'Plan your route by clicking the map. Go to the start and press <strong>E</strong> near the START flag to begin the clock.';
+    : 'Press <strong>E</strong> near the START flag to begin the clock.';
   const speed = course.speedSettings;
-  showModal('Find your own way', `<p>${startGuide} Visit controls in any order, then return to the FINISH flag.</p><p>Use <strong>WASD</strong> or <strong>arrow keys</strong> to move, or hold the <strong>left mouse button</strong> on the terrain to move forward. Use the mouse to look, hold <strong>Shift</strong> to run and press <strong>E</strong> to punch a nearby control or finish. Press <strong>Escape</strong> to open this guide. Forest, slopes, tracks and lakes affect speed; running drains stamina. You swim when over 5 m from shore. Adjust walking and running speed with the speed selector.</p><p>Press <strong>M</strong> for the map, or <strong>Shift+M</strong> for a map showing your position and actual route. Either shortcut closes it. The regular map reduces speed by ${speed.map}%, or ${speed.assistedMap}% with position. Press <strong>C</strong> for the compass and <strong>T</strong> for the time; they reduce speed by ${speed.compass}% and ${speed.watch}% respectively. Reductions add together. The clock keeps running while you use them or read this guide. The map is north up; contours represent 10 m of elevation. Blue areas are lakes, dashed brown lines mark tracks, and black ticked lines mark impassable cliffs: go around their ends. Control points are the number rounded down to the nearest 10. Flags turn green when close enough to punch. Late returns lose 10 points per minute or part minute.</p>`);
+  showModal('Find your own way', `<p>${startGuide} Visit controls in any order, then return to the FINISH flag.</p><p>Use <strong>WASD</strong> or <strong>arrow keys</strong> to move, or hold the <strong>left mouse button</strong> on the terrain to move forward. Use the mouse to look, hold <strong>Shift</strong> to run and press <strong>E</strong> to punch a nearby control or finish. Press <strong>Escape</strong> to open this guide. Forest, slopes, tracks and lakes affect speed; running drains stamina. You swim when over 5 m from shore.</p><p>Press <strong>M</strong> for the map, or <strong>Shift+M</strong> for a map showing your position and actual route. Either shortcut closes it. Each time you open the position map after the event starts, ${course.positionMapPenalty} minutes are deducted from your remaining time. The regular map reduces speed by ${speed.map}%, or ${speed.assistedMap}% with position. Press <strong>C</strong> for the compass and <strong>T</strong> for the time; they reduce speed by ${speed.compass}% and ${speed.watch}% respectively. Reductions add together. The clock keeps running while you use them or read this guide. The map is north up; contours represent 10 m of elevation. Blue areas are lakes, dashed brown lines mark tracks, and black ticked lines mark impassable cliffs: go around their ends. Control points are the number rounded down to the nearest 10. Flags turn green when close enough to punch. Late returns lose 10 points per minute or part minute.</p>`);
   $('modal-quit').textContent = 'QUIT GAME';
   $('modal-quit').classList.toggle('hidden', !canQuitGame());
   if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
@@ -2504,7 +2694,7 @@ function showQuitConfirmation() {
     : multiplayer
       ? 'You will be marked DNF and cannot rejoin this event.'
       : 'Your current course and progress will be discarded.';
-  showModal('Quit the event?', `<p>${message} Return to course planning?</p>`,
+  showModal('Quit the event?', `<p>${message} Return to the main menu?</p>`,
     state === 'waiting-results' ? 'KEEP WAITING' : 'KEEP PLAYING', 'CONFIRM QUIT');
   confirmingQuit = true;
   $('modal-quit').textContent = 'YES, QUIT';
@@ -2527,12 +2717,45 @@ $('modal-quit').addEventListener('click', () => {
   returnToPlanning();
 });
 
-generate();
-try {
-  refreshSavedMaps();
-} catch (error) {
-  mapStatus(error.message);
-  updateMapStorage();
+function openScreen(screen) {
+  mapHistory.clear();
+  $('app').dataset.screen = screen;
+  $('app').classList.remove('map-selected', 'event-view');
+  selectedMap = false;
+  mapStatus('');
+  if (screen === 'home') {
+    $('phase-label').textContent = 'MAIN MENU';
+    $('mode-label').textContent = 'ROGAINERY';
+    return;
+  }
+  if (screen === 'editor') generate(false);
+  $('phase-label').textContent = screen === 'editor' ? 'CREATE MAP' : screen === 'solo' ? 'SINGLE USER' : 'MULTI USER';
+  $('mode-label').textContent = screen === 'editor' ? 'MAP EDITOR' : screen === 'solo' ? 'SOLO' : 'MULTIPLAYER';
+  $('sidebar-title').textContent = screen === 'editor' ? 'Create a map' : screen === 'solo' ? 'Choose your map' : 'Multiplayer event';
+  $('sidebar-description').textContent = screen === 'editor' ? 'Generate, edit and save a map.' :
+    screen === 'solo' ? 'Choose a map to plan your route.' : 'Choose a map to create an event, or join an existing event.';
+  $('step-badge').textContent = '';
+  if (screen !== 'editor') refreshServerMaps().catch(error => mapStatus(error.message));
+  updateTrackEditor();
 }
+
+$('menu-create').addEventListener('click', () => openScreen('editor'));
+$('menu-solo').addEventListener('click', () => openScreen('solo'));
+$('menu-multi').addEventListener('click', () => openScreen('multi'));
+$('back-menu').addEventListener('click', () => {
+  if (multiplayer && !window.confirm('Leave this event and return to the main menu?')) return;
+  if ($('app').dataset.screen === 'editor' && !window.confirm('Return to the main menu? Unsaved map changes will be lost.')) return;
+  if (editingTracks) closeTrackEditor();
+  if (editingControls) closeControlEditor();
+  if (editingForest) closeForestEditor();
+  if (editingLakes) closeLakeEditor();
+  if (editingContours) closeContourEditor();
+  returnToPlanning();
+});
+
+loadCourse({ seed: 1, size: 1200, hills: 1, forest: 1, controls: 10, duration: 15 });
+$('home-map').getContext('2d').drawImage(canvas, 0, 0);
+openScreen('home');
+updateMapStorage();
 resize();
 requestAnimationFrame(animate);

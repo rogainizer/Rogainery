@@ -8,6 +8,7 @@ const settings = { seed: 12345, size: 800, hills: 1, forest: 1, controls: 6, dur
 
 test('saved maps preserve edited tracks, controls, start and generator settings without routes', () => {
   const course = createCourse(settings);
+  course.positionMapPenalty = 7;
   course.speedSettings.walking = 3.5;
   course.speedSettings.forest = 40;
   course.start.x += 2;
@@ -32,7 +33,7 @@ test('saved maps preserve edited tracks, controls, start and generator settings 
   course.contourEdits = prepareContourEdits(course, [edit]);
   const saved = saveMapData(course);
   const loaded = readMapData(JSON.parse(JSON.stringify(saved)));
-  assert.deepEqual(loaded, { settings, speedSettings: course.speedSettings, contourEdits: [edit], tracks: saved.tracks, forestEdits: saved.forestEdits, lakeLayout: saved.lakeLayout, layout: saved.layout });
+  assert.deepEqual(loaded, { settings, positionMapPenalty: 7, speedSettings: course.speedSettings, contourEdits: [edit], tracks: saved.tracks, forestEdits: saved.forestEdits, lakeLayout: saved.lakeLayout, layout: saved.layout });
   const restored = createCourse(loaded.settings);
   applyLakeLayout(restored, loaded.lakeLayout);
   restored.contourEdits = prepareContourEdits(restored, loaded.contourEdits);
@@ -48,10 +49,12 @@ test('saved maps preserve edited tracks, controls, start and generator settings 
   delete legacy.lakeLayout;
   delete legacy.speedSettings;
   delete legacy.contourEdits;
+  delete legacy.positionMapPenalty;
   assert.ok(readMapData(legacy).forestEdits.every(boundary => boundary === null));
   assert.deepEqual(readMapData(legacy).lakeLayout, createCourse(settings).lakeLayout);
   assert.deepEqual(readMapData(legacy).speedSettings, DEFAULT_SPEED_SETTINGS);
   assert.deepEqual(readMapData(legacy).contourEdits, []);
+  assert.equal(readMapData(legacy).positionMapPenalty, 2);
 });
 
 test('invalid saved maps are rejected before they can replace the current map', () => {
@@ -66,5 +69,9 @@ test('invalid saved maps are rejected before they can replace the current map', 
   assert.throws(() => readMapData({ ...saved, layout: null }), /controls/i);
   assert.throws(() => readMapData({ ...saved, speedSettings: { ...saved.speedSettings, walking: -1 } }), /speed/i);
   assert.throws(() => readMapData({ ...saved, speedSettings: { ...saved.speedSettings, map: 90, compass: 20 } }), /speed/i);
+  for (const penalty of [-1, 0.5, 1441, null, '2']) {
+    assert.throws(() => readMapData({ ...saved, positionMapPenalty: penalty }), /penalty/i);
+  }
+  assert.equal(readMapData({ ...saved, positionMapPenalty: 0 }).positionMapPenalty, 0);
   assert.throws(() => readMapData({ ...saved, contourEdits: [{ level: 20, source: null }] }), /contour/i);
 });

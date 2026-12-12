@@ -16,6 +16,10 @@ export const CLIFF_BLEND_WIDTH = 20;
 export const FOREST_BOUNDARY_POINTS = 64;
 export const MAX_LAKES = 8;
 export const MAX_CONTOUR_EDITS = 64;
+export const DEFAULT_POSITION_MAP_PENALTY = 2;
+export function validPositionMapPenalty(minutes) {
+  return Number.isInteger(minutes) && minutes >= 0 && minutes <= 1440;
+}
 export class ContourEditError extends Error {}
 const MIN_CLIFF_SLOPE = 0.2;
 const LAKE_SCALE = Math.sqrt(6 / (1 + (0.2 ** 2 + 0.13 ** 2) / 2));
@@ -79,7 +83,7 @@ export function createCourse({ seed, size, hills, forest, controls, duration }) 
     numbers.splice(index, 1);
   }
   const cliffs = [];
-  const course = { seed, size, hills, forest, duration, generatedControls: controls, speedSettings: { ...DEFAULT_SPEED_SETTINGS }, contourEdits: [], peaks, groves, forestEdits: groves.map(() => null), start, controls: points, cliffs, tracks: [], lakes: [] };
+  const course = { seed, size, hills, forest, duration, generatedControls: controls, positionMapPenalty: DEFAULT_POSITION_MAP_PENALTY, speedSettings: { ...DEFAULT_SPEED_SETTINGS }, contourEdits: [], peaks, groves, forestEdits: groves.map(() => null), start, controls: points, cliffs, tracks: [], lakes: [] };
   let cliffAttempts = 0;
   while (cliffs.length < 5 && cliffAttempts++ < 1800) {
     const x = (random() - 0.5) * size * 0.7;

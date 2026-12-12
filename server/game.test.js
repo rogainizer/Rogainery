@@ -123,6 +123,50 @@ test('host speed settings synchronize, reset readiness and set the movement limi
   assert.deepEqual(host.player.position, next);
 });
 
+test('position map penalties are private, cumulative and included in final time and score', () => {
+  const { game, peer, advance } = harness();
+  const host = peer(), guest = peer();
+  game.handle(host, { type: 'create', name: 'Host', settings, positionMapPenalty: 3 });
+  connect(game, guest, 'Guest');
+  assert.equal(guest.messages.find(message => message.type === 'joined').positionMapPenalty, 3);
+  game.handle(host, { type: 'position_map_opened' });
+  assert.match(host.messages.at(-1).message, /active event/i);
+  ready(game, host, guest);
+  advance(10000);
+  host.player.points = guest.player.points = 100;
+  game.handle(host, { type: 'position_map_opened' });
+  game.handle(host, { type: 'position_map_opened' });
+  assert.equal(host.messages.at(-1).seconds, 360);
+  assert.equal(guest.messages.some(message => message.type === 'position_map_penalty'), false);
+  advance(61000);
+  game.handle(host, { type: 'finish' });
+  game.handle(host, { type: 'position_map_opened' });
+  assert.match(host.messages.at(-1).message, /active event/i);
+  game.handle(guest, { type: 'finish' });
+  const [hostResult, guestResult] = host.messages.find(message => message.type === 'results').players.map(player => player.result);
+  assert.deepEqual(hostResult, { points: 100, penalty: 30, total: 70, elapsed: 421, positionMapPenaltySeconds: 360, controls: 0 });
+  assert.deepEqual(guestResult, { points: 100, penalty: 0, total: 100, elapsed: 61, positionMapPenaltySeconds: 0, controls: 0 });
+});
+
+test('position map penalty defaults to two minutes and validates custom values', () => {
+  const first = harness(), host = first.peer();
+  connect(first.game, host, 'Host', true);
+  assert.equal(first.game.room.course.positionMapPenalty, 2);
+  for (const positionMapPenalty of [-1, 0.5, 1441, null, '2']) {
+    const attempt = harness(), client = attempt.peer();
+    attempt.game.handle(client, { type: 'create', name: 'Host', settings, positionMapPenalty });
+    assert.match(client.messages.at(-1).message, /penalty/i);
+    assert.equal(attempt.game.room, null);
+  }
+  const free = harness(), freeHost = free.peer(), guest = free.peer();
+  free.game.handle(freeHost, { type: 'create', name: 'Host', settings, positionMapPenalty: 0 });
+  connect(free.game, guest, 'Guest');
+  ready(free.game, freeHost, guest);
+  free.advance(10000);
+  free.game.handle(freeHost, { type: 'position_map_opened' });
+  assert.equal(freeHost.messages.at(-1).seconds, 0);
+});
+
 test('contour edits are host-only, synchronized and preserved for later players', () => {
   const { game, peer } = harness();
   const host = peer(), guest = peer(), late = peer();

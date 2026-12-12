@@ -7,13 +7,24 @@
     <title>Rogainery — Find your own way</title>
   </head>
   <body>
-    <div id="app">
+    <div id="app" data-screen="home">
       <header class="topbar">
         <div class="brand"><span class="brand-mark">R</span><span>ROGAINERY<small>THE NAVIGATION GAME</small></span></div>
         <div class="top-status"><span class="live-dot"></span><span id="phase-label">COURSE PLANNING</span><span class="top-divider"></span><span id="mode-label">SOLO PROTOTYPE</span></div>
         <button id="help-button" class="icon-button" title="How to play" aria-label="How to play">?</button>
       </header>
 
+      <section id="home-screen" class="home-screen" aria-label="Main menu">
+        <canvas id="home-map" width="720" height="720" aria-hidden="true"></canvas>
+        <div class="home-menu">
+          <span class="eyebrow light">THE NAVIGATION GAME</span>
+          <h1>Find your <em>own way.</em></h1>
+          <p>Choose your next adventure.</p>
+          <button id="menu-create" type="button">Create Map</button>
+          <button id="menu-solo" type="button">Single User</button>
+          <button id="menu-multi" type="button">Multi User</button>
+        </div>
+      </section>
       <main class="layout">
         <section class="world-panel" aria-label="3D terrain">
           <div id="world"></div>
@@ -53,8 +64,6 @@
           </div>
           <div id="event-time" class="event-time hidden"><span>TIME REMAINING</span><strong id="hud-time">15:00</strong><small>T · CLOSE</small></div>
           <div id="event-settings" class="event-settings hidden">
-            <label for="event-speed">WALK / RUN SPEED</label>
-            <select id="event-speed"><option value="1">Normal · 1×</option><option value="2">Faster · 2×</option><option value="4" selected>Fastest · 4×</option></select>
             <div id="fullscreen-controls" class="fullscreen-controls hidden">
               <span id="fullscreen-notice" class="hidden"></span>
               <button id="fullscreen-button" type="button">ENTER FULL SCREEN</button>
@@ -66,25 +75,50 @@
         </section>
 
         <aside class="sidebar">
+          <button id="back-menu" class="text-button" type="button">← Main menu</button>
           <div class="sidebar-heading"><div><span class="eyebrow">YOUR EXPEDITION</span><h2 id="sidebar-title">Plan your course</h2><p id="sidebar-description">The best route is the one you choose.</p></div><span class="step-badge" id="step-badge">01 / 02</span></div>
-          <div class="map-header"><div><span class="section-title">COURSE MAP</span><span class="map-subtitle" id="map-subtitle">Click the map to plot your route</span></div><button id="clear-route" class="text-button">Clear route</button><button id="toggle-actual-route" class="text-button hidden" aria-pressed="true">Hide actual route</button></div>
-          <div class="map-wrap"><canvas id="map" width="720" height="720" aria-label="Course map"></canvas><div class="map-north">N <span>↑</span></div><div class="map-scale" id="map-scale"></div></div>
-          <div class="legend"><span><i class="legend-start"></i> Start / finish</span><span><i class="legend-control"></i> Control</span><span><i class="legend-lake"></i> Lake</span><span><i class="legend-track"></i> Track</span><span id="planned-route-legend"><i class="legend-route"></i> Planned route</span><span id="actual-route-legend" class="hidden"><i class="legend-actual-route"></i> Actual route</span><span><i class="legend-cliff"></i> Impassable cliff</span></div>
-          <div id="track-editor">
-            <button id="edit-tracks" class="text-button" type="button" aria-pressed="false">Edit tracks</button>
-            <div id="track-tools" class="track-tools hidden">
-              <p id="track-instructions" role="status" aria-live="polite"></p>
-              <div>
-                <button id="track-add" type="button">Add track</button>
-                <button id="track-insert" type="button">Insert point</button>
-                <button id="track-delete" type="button">Remove track</button>
-                <button id="track-finish" class="hidden" type="button">Finish track</button>
-                <button id="track-cancel" class="hidden" type="button">Cancel</button>
-              </div>
+          <nav id="editor-menu" class="editor-menu" aria-label="Map editor menu">
+            <button id="open-load-map" type="button">Load Map</button>
+            <button id="open-save-map" type="button">Save Map</button>
+            <button id="open-options" type="button">Options</button>
+          </nav>
+          <p id="editor-status" class="event-copy" role="status" aria-live="polite"></p>
+          <section id="map-choice">
+            <h3>Choose a map</h3>
+            <label for="server-maps">SAVED ON THIS SERVER</label>
+            <select id="server-maps"><option value="">Loading server maps…</option></select>
+            <button id="choose-server-map" type="button">Use server map</button>
+            <button id="choose-file-map" type="button">Load map file</button>
+            <p id="choice-status" class="event-copy" role="status" aria-live="polite"></p>
+          </section>
+          <div id="map-display">
+            <div class="map-header"><div><span class="section-title">COURSE MAP</span><span class="map-subtitle" id="map-subtitle">Click the map to plot your route</span></div><button id="clear-route" class="text-button">Clear route</button><button id="toggle-actual-route" class="text-button hidden" aria-pressed="true">Hide actual route</button></div>
+            <div id="map-toolbar" class="map-toolbar" role="toolbar" aria-label="Map editing tools">
+              <button id="edit-tracks" type="button" aria-pressed="false">Tracks</button>
+              <button id="edit-controls" type="button" aria-pressed="false">Controls</button>
+              <button id="edit-forest" type="button" aria-pressed="false">Forest</button>
+              <button id="edit-lakes" type="button" aria-pressed="false">Lakes</button>
+              <button id="edit-contours" type="button" aria-pressed="false">Contours</button>
             </div>
-            <div id="control-editor">
-              <button id="edit-controls" class="text-button" type="button" aria-pressed="false">Edit controls</button> <span id="control-total" class="small-muted"></span>
+            <div id="track-editor" class="tool-dialog hidden" role="dialog" aria-labelledby="tool-dialog-title">
+              <div class="tool-dialog-header">
+                <div id="tool-drag-handle" class="tool-drag-handle" tabindex="0" aria-label="Move editing options with arrow keys">
+                  <strong id="tool-dialog-title">Editing options</strong>
+                </div>
+                <button id="close-tool-dialog" type="button" aria-label="Close editing options">×</button>
+              </div>
+              <div id="track-tools" class="track-tools hidden">
+                <p id="track-instructions" role="status" aria-live="polite"></p>
+                <div>
+                  <button id="track-add" type="button">Add track</button>
+                  <button id="track-insert" type="button">Insert point</button>
+                  <button id="track-delete" type="button">Remove track</button>
+                  <button id="track-finish" class="hidden" type="button">Finish track</button>
+                  <button id="track-cancel" class="hidden" type="button">Cancel</button>
+                </div>
+              </div>
               <div id="control-tools" class="track-tools hidden">
+                <span id="control-total" class="small-muted"></span>
                 <p id="control-instructions" role="status" aria-live="polite"></p>
                 <label for="control-number">CONTROL NUMBER (20–110)</label>
                 <input id="control-number" type="number" min="20" max="110" step="1" />
@@ -97,65 +131,32 @@
                   <button id="control-cancel" class="hidden" type="button">Cancel</button>
                 </div>
               </div>
-              <div id="forest-editor">
-                <button id="edit-forest" class="text-button" type="button" aria-pressed="false">Edit forest areas</button>
-                <div id="forest-tools" class="track-tools hidden">
-                  <p id="forest-instructions" role="status" aria-live="polite"></p>
-                  <div><button id="forest-cancel" class="hidden" type="button">Cancel</button></div>
-                </div>
-                <div id="lake-editor">
-                  <button id="edit-lakes" class="text-button" type="button" aria-pressed="false">Edit lakes</button>
-                  <div id="lake-tools" class="track-tools hidden">
-                    <p id="lake-instructions" role="status" aria-live="polite"></p>
-                    <div>
-                      <button id="lake-add" type="button">Add lake</button>
-                      <button id="lake-delete" type="button">Remove lake</button>
-                      <button id="lake-cancel" class="hidden" type="button">Cancel</button>
-                    </div>
-                  </div>
-                  <div id="contour-editor">
-                    <button id="edit-contours" class="text-button" type="button" aria-pressed="false">Edit contours</button>
-                    <div id="contour-tools" class="track-tools hidden">
-                      <p id="contour-instructions" role="status" aria-live="polite"></p>
-                      <div><button id="contour-cancel" class="hidden" type="button">Cancel move</button></div>
-                    </div>
-                  </div>
+              <div id="forest-tools" class="track-tools hidden">
+                <p id="forest-instructions" role="status" aria-live="polite"></p>
+                <div><button id="forest-cancel" class="hidden" type="button">Cancel</button></div>
+              </div>
+              <div id="lake-tools" class="track-tools hidden">
+                <p id="lake-instructions" role="status" aria-live="polite"></p>
+                <div>
+                  <button id="lake-add" type="button">Add lake</button>
+                  <button id="lake-delete" type="button">Remove lake</button>
+                  <button id="lake-cancel" class="hidden" type="button">Cancel</button>
                 </div>
               </div>
+              <div id="contour-tools" class="track-tools hidden">
+                <p id="contour-instructions" role="status" aria-live="polite"></p>
+                <div><button id="contour-cancel" class="hidden" type="button">Cancel move</button></div>
+              </div>
             </div>
+            <div class="map-wrap"><canvas id="map" width="720" height="720" aria-label="Course map"></canvas><div class="map-north">N <span>↑</span></div><div class="map-scale" id="map-scale"></div></div>
+            <div class="legend"><span><i class="legend-start"></i> Start / finish</span><span><i class="legend-control"></i> Control</span><span><i class="legend-lake"></i> Lake</span><span><i class="legend-track"></i> Track</span><span id="planned-route-legend"><i class="legend-route"></i> Planned route</span><span id="actual-route-legend" class="hidden"><i class="legend-actual-route"></i> Actual route</span><span><i class="legend-cliff"></i> Impassable cliff</span></div>
           </div>
-          <div class="speed-setting"><label for="speed">WALKING &amp; RUNNING SPEED</label><select id="speed"><option value="1">Normal · 1×</option><option value="2">Faster · 2×</option><option value="4" selected>Fastest · 4×</option></select><button id="configure-speed" class="text-button" type="button">Configure speed adjustments</button></div>
           <div id="setup">
-            <div class="divider"></div>
-            <div class="section-row"><span class="section-title">BUILD YOUR COURSE</span><button id="regenerate" class="text-button">↻ New terrain</button></div>
-            <div class="settings-grid">
-              <label>MAP SIZE <select id="size"><option value="800">Small · 800 m</option><option value="1200" selected>Medium · 1.2 km</option><option value="1600">Large · 1.6 km</option></select></label>
-              <label>EVENT DURATION <select id="duration"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select></label>
-              <label>HILLS <select id="hills"><option value="0.5">Gentle</option><option value="1" selected>Rolling</option><option value="1.7">Hilly</option></select></label>
-              <label>FOREST <select id="forest"><option value="0.5">Sparse</option><option value="1" selected>Mixed</option><option value="1.6">Dense</option></select></label>
-              <label>GENERATED CONTROLS <select id="controls"><option value="6">6 controls</option><option value="10" selected>10 controls</option><option value="15">15 controls</option></select></label>
-            </div>
-            <div class="divider"></div>
-            <span class="section-title">SAVED MAPS</span>
-            <div class="map-storage">
-              <label for="map-name">MAP NAME</label>
-              <input id="map-name" type="text" maxlength="80" placeholder="Name this map" />
-              <div class="map-storage-actions">
-                <button id="save-map" type="button">Save in browser</button>
-                <button id="download-map" type="button">Download map</button>
-              </div>
-              <label for="saved-maps">SAVED IN THIS BROWSER</label>
-              <select id="saved-maps"><option value="">No saved maps</option></select>
-              <div class="map-storage-actions">
-                <button id="load-map" type="button">Load saved map</button>
-                <button id="delete-map" type="button">Delete saved map</button>
-                <button id="import-map" type="button">Load map file</button>
-                <input id="map-file" type="file" accept=".json,application/json" class="hidden" />
-              </div>
-              <p id="map-status" class="event-copy" role="status" aria-live="polite"></p>
-            </div>
+            <div id="solo-setup">
             <button id="start" class="primary-button">GO TO START <span>↗</span></button>
             <p id="solo-note" class="footnote">The clock starts when you punch the START control.</p>
+            </div>
+            <div id="multiplayer-setup">
             <div class="divider"></div>
             <span class="section-title">MULTIPLAYER EVENT</span>
             <label class="player-name" for="player-name">YOUR NAME
@@ -171,6 +172,7 @@
               <ul id="lobby-players" class="lobby-players"></ul>
               <button id="ready" class="primary-button" type="button">I'M READY <span>↗</span></button>
               <button id="leave-event" class="text-button" type="button">Leave event</button>
+            </div>
             </div>
           </div>
           <div id="event-panel" class="hidden">
@@ -191,6 +193,49 @@
       <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <div class="modal-card"><button id="close-modal" class="modal-close" aria-label="Close">×</button><span class="eyebrow" id="modal-eyebrow">FIELD GUIDE</span><h2 id="modal-title">Find your own way</h2><div id="modal-content"></div><button id="modal-action" class="primary-button">GOT IT <span>↗</span></button><button id="modal-quit" class="quit-button hidden" type="button">QUIT GAME</button></div>
       </div>
+      <input id="map-file" type="file" accept=".json,application/json" class="hidden" />
+      <dialog id="load-map-dialog" class="editor-dialog" aria-labelledby="load-map-title">
+        <h2 id="load-map-title">Load Map</h2>
+        <div class="map-storage">
+          <label for="editor-server-maps">SAVED ON THIS SERVER</label>
+          <select id="editor-server-maps"><option value="">Loading server maps…</option></select>
+          <div class="map-storage-actions">
+            <button id="editor-load-server-map" type="button">Load server map</button>
+            <button id="import-map" type="button">Load map file</button>
+          </div>
+          <p id="load-status" class="event-copy" role="status" aria-live="polite"></p>
+        </div>
+        <div class="editor-dialog-actions"><button id="close-load-map" type="button">Close</button></div>
+      </dialog>
+      <dialog id="save-map-dialog" class="editor-dialog" aria-labelledby="save-map-title">
+        <h2 id="save-map-title">Save Map</h2>
+        <div class="map-storage">
+          <label for="map-name">MAP NAME</label>
+          <input id="map-name" type="text" maxlength="80" placeholder="Name this map" />
+          <div class="map-storage-actions">
+            <button id="save-server-map" type="button">Save on server</button>
+            <button id="download-map" type="button">Download map</button>
+          </div>
+          <p id="map-status" class="event-copy" role="status" aria-live="polite"></p>
+        </div>
+        <div class="editor-dialog-actions"><button id="close-save-map" type="button">Close</button></div>
+      </dialog>
+      <dialog id="options-dialog" class="editor-dialog" aria-labelledby="options-title">
+        <h2 id="options-title">Course Options</h2>
+        <p>Changes apply immediately. Changing terrain settings generates a new course.</p>
+        <div class="section-row"><span class="section-title">BUILD YOUR COURSE</span><button id="regenerate" class="text-button" type="button">↻ New terrain</button></div>
+        <div class="settings-grid">
+          <label>MAP SIZE <select id="size"><option value="800">Small · 800 m</option><option value="1200" selected>Medium · 1.2 km</option><option value="1600">Large · 1.6 km</option></select></label>
+          <label>EVENT DURATION <select id="duration"><option value="5">5 minutes</option><option value="15" selected>15 minutes</option><option value="30">30 minutes</option><option value="60">60 minutes</option></select></label>
+          <label>POSITION MAP PENALTY (MINUTES) <input id="position-map-penalty" type="number" min="0" max="1440" step="1" value="2" /></label>
+          <label>HILLS <select id="hills"><option value="0.5">Gentle</option><option value="1" selected>Rolling</option><option value="1.7">Hilly</option></select></label>
+          <label>FOREST <select id="forest"><option value="0.5">Sparse</option><option value="1" selected>Mixed</option><option value="1.6">Dense</option></select></label>
+          <label>GENERATED CONTROLS <select id="controls"><option value="6">6 controls</option><option value="10" selected>10 controls</option><option value="15">15 controls</option></select></label>
+        </div>
+        <p id="position-map-penalty-error" class="speed-error" role="alert"></p>
+        <div class="speed-setting"><button id="configure-speed" class="text-button" type="button">Configure speed adjustments</button></div>
+        <div class="editor-dialog-actions"><button id="close-options" type="button">Close</button></div>
+      </dialog>
       <dialog id="speed-dialog" aria-labelledby="speed-dialog-title">
         <form id="speed-form">
           <h2 id="speed-dialog-title">Speed adjustments</h2>

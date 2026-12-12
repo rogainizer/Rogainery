@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { ContourEditError, applyLakeLayout, controlLayoutError, controlPoints, copyContourEdits, copyLakeLayout, createCourse, crossesCliff, forestValidationError, lakeLayoutError, prepareContourEdits, scoreResult, trackValidationError, validCourseSettings } from '../src/course.js';
+import { ContourEditError, applyLakeLayout, controlLayoutError, controlPoints, copyContourEdits, copyLakeLayout, createCourse, crossesCliff, forestValidationError, lakeLayoutError, prepareContourEdits, scoreResult, trackValidationError, validCourseSettings, validPositionMapPenalty } from '../src/course.js';
 import { maximumMovementSpeed, speedSettingsError } from '../src/speed-settings.js';
 const MAX_PLAYERS = 16;
 const MAX_ROUTE_POINTS = 10000;
@@ -168,6 +168,12 @@ export class GameServer {
       this.position(peer, player, message);
     } else if (message.type === 'punch') {
       this.punch(peer, player, message);
+    } else if (message.type === 'position_map_opened') {
+      if (room.phase !== 'active' || player.status !== 'active') {
+        return this.error(peer, 'The position map penalty can only be applied during an active event.');
+      }
+      player.positionMapPenaltySeconds += room.course.positionMapPenalty * 60;
+      this.send(peer, { type: 'position_map_penalty', seconds: player.positionMapPenaltySeconds });
     } else if (message.type === 'finish') {
       this.finish(peer, player);
     } else {
@@ -190,6 +196,10 @@ export class GameServer {
       } catch (error) {
         console.error('Unable to generate multiplayer course:', error);
         return this.error(peer, 'Unable to generate this course. Generate new terrain and try again.');
+      }
+      if (message.positionMapPenalty !== undefined) {
+        if (!validPositionMapPenalty(message.positionMapPenalty)) return this.error(peer, 'Invalid position map penalty.');
+        course.positionMapPenalty = message.positionMapPenalty;
       }
       if (message.speedSettings !== undefined) {
         const error = speedSettingsError(message.speedSettings);
@@ -240,12 +250,12 @@ export class GameServer {
     const player = {
       id: randomUUID(), peer, name, slot, ready: false, status: 'waiting',
       position, yaw: 0, found: new Set(), points: 0, route: [position],
-      routeSpacing: 1, lastMovementAt: null, movementBudget: 16, result: null
+      routeSpacing: 1, lastMovementAt: null, movementBudget: 16, positionMapPenaltySeconds: 0, result: null
     };
     peer.player = player;
     room.players.push(player);
     this.send(peer, {
-      type: 'joined', id: player.id, settings: room.settings, speedSettings: room.course.speedSettings, contourEdits: copyContourEdits(room.course.contourEdits), tracks: room.course.tracks, layout: controlLayout(room.course), forestEdits: room.course.forestEdits, lakeLayout: copyLakeLayout(room.course.lakeLayout), position,
+      type: 'joined', id: player.id, settings: room.settings, positionMapPenalty: room.course.positionMapPenalty, speedSettings: room.course.speedSettings, contourEdits: copyContourEdits(room.course.contourEdits), tracks: room.course.tracks, layout: controlLayout(room.course), forestEdits: room.course.forestEdits, lakeLayout: copyLakeLayout(room.course.lakeLayout), position,
       host: room.players[0] === player, serverNow: this.now()
     });
     this.lobby();
@@ -351,9 +361,9 @@ export class GameServer {
     if (Math.hypot(room.course.start.x - player.position.x, room.course.start.z - player.position.z) >= 12) {
       return this.error(peer, 'Return to the finish control before finishing.');
     }
-    const elapsed = Math.max(0, (this.now() - room.startAt) / 1000);
+    const elapsed = Math.max(0, (this.now() - room.startAt) / 1000) + player.positionMapPenaltySeconds;
     player.status = 'finished';
-    player.result = { ...scoreResult(player.points, room.course.duration * 60 - elapsed), elapsed, controls: player.found.size };
+    player.result = { ...scoreResult(player.points, room.course.duration * 60 - elapsed), elapsed, positionMapPenaltySeconds: player.positionMapPenaltySeconds, controls: player.found.size };
     this.record(player, true);
     this.send(peer, { type: 'you_finished' });
     this.broadcast({ type: 'player_status', id: player.id, status: player.status });
